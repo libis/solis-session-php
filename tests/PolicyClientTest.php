@@ -316,9 +316,36 @@ final class PolicyClientTest extends TestCase
         sort($keys);
 
         self::assertSame([
-            'authenticated', 'email', 'entitlements', 'groups', 'roles',
+            'authenticated', 'email', 'entitlements', 'groups', 'principals', 'roles',
             'roles_by_application', 'scopes', 'sub', 'tenant', 'tenant_member', 'tenants',
         ], $keys);
+    }
+
+    public function testAGuestIsOnlyAnyone(): void
+    {
+        $this->client($this->transport())->authorize(null, 'read');
+        self::assertSame(['anyone'], $this->lastInput()['user']['principals']);
+    }
+
+    public function testPrincipalsNameEveryAgentAGrantCanUse(): void
+    {
+        $this->client($this->transport())->authorize($this->claims(), 'read');
+        $p = $this->lastInput()['user']['principals'];
+        self::assertSame(['anyone', 'authenticated'], array_slice($p, 0, 2));
+        self::assertContains('sub:' . $this->claims()->subject(), $p);
+        foreach ($this->claims()->groups() as $g) {
+            self::assertContains('group:' . $g, $p);
+        }
+        self::assertContains('tenant:kadoc', $p);
+    }
+
+    // A token can name a workspace its holder does not belong to; a `tenant:`
+    // grant means "every member", so not them.
+    public function testNoTenantPrincipalWithoutMembership(): void
+    {
+        $claims = new Claims(['sub' => 'x', 'tenant' => 'kadoc', 'tenant_member' => false]);
+        $this->client($this->transport())->authorize($claims, 'read');
+        self::assertNotContains('tenant:kadoc', $this->lastInput()['user']['principals']);
     }
 
     public function testNullClaimsProduceAGuestShape(): void

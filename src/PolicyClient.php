@@ -162,6 +162,9 @@ final class PolicyClient
                 'groups'        => $claims->groups(),
                 'entitlements'  => array_values((array) ($all['entitlements'] ?? [])),
                 'scopes'        => array_values((array) ($all['scopes'] ?? [])),
+                // Who the caller is, in the vocabulary a record's grants name
+                // their agents in (solis-acl). Same rule as the Ruby client.
+                'principals'    => $this->principals($claims),
             ],
             'action'   => $action,
             'resource' => $resource,
@@ -204,6 +207,7 @@ final class PolicyClient
                 'groups'        => [],
                 'entitlements'  => [],
                 'scopes'        => [],
+                'principals'    => ['anyone'],
             ],
             'action'   => $action,
             'resource' => $resource,
@@ -216,6 +220,33 @@ final class PolicyClient
                 'service' => $service,
             ], $context),
         ];
+    }
+
+    /**
+     * `anyone`, `authenticated`, `sub:<sub>`, `group:<g>`, `entitlement:<e>`, and
+     * `tenant:<slug>` for the token's workspace only when the caller is a member
+     * of it: a `tenant:` grant means "every member of that workspace", and a
+     * token can name a workspace its holder does not belong to.
+     *
+     * @return array<int,string>
+     */
+    private function principals(Claims $claims): array
+    {
+        $all = $claims->all();
+        $out = ['anyone', 'authenticated'];
+        if ($claims->subject() !== '') {
+            $out[] = 'sub:' . $claims->subject();
+        }
+        foreach ($claims->groups() as $g) {
+            $out[] = 'group:' . $g;
+        }
+        foreach ((array) ($all['entitlements'] ?? []) as $e) {
+            $out[] = 'entitlement:' . $e;
+        }
+        if (($all['tenant_member'] ?? false) === true && $claims->tenant() !== '') {
+            $out[] = 'tenant:' . $claims->tenant();
+        }
+        return array_values(array_unique($out));
     }
 
     /** @return array<int,string> */
