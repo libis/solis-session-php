@@ -89,6 +89,33 @@ final class UsersClient
     }
 
     /**
+     * The members of one workspace, each shaped like find()'s, sorted by name.
+     *
+     * 'tenant' defaults to the key owner's own workspace, the only one a
+     * tenant_admin key may name (403 otherwise). 'application' keeps those
+     * holding a role for it there; 'status' those in that state. 'id' on each
+     * is the JWT `sub`, the key to store.
+     *
+     *   $users->list(['tenant' => 'libis', 'application' => 'todo', 'status' => 'active']);
+     *
+     * @param array{tenant?:string, application?:string, status?:string} $filters
+     * @return array<int,array<string,mixed>>
+     */
+    public function list(array $filters = []): array
+    {
+        $query = [];
+        foreach (['tenant', 'application', 'status'] as $k) {
+            $v = trim((string) ($filters[$k] ?? ''));
+            if ($v !== '') {
+                $query[] = $k . '=' . rawurlencode($v);
+            }
+        }
+        $url = $this->baseUrl . '/api/users' . ($query === [] ? '' : '?' . implode('&', $query));
+        $users = $this->request('GET', $url, null)['users'] ?? [];
+        return is_array($users) ? array_values($users) : [];
+    }
+
+    /**
      * Provision an account.
      *
      * With no 'password' in $fields the account is created `invited` and

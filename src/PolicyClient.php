@@ -46,6 +46,8 @@ final class PolicyClient
     private string $fail;
     private int $timeoutMs;
     private ?string $serviceName;
+    /** The workspace this service decides in, when it is bound to one. */
+    private ?string $tenant;
 
     /** @var callable(string,string,int):array{0:int,1:string}|null */
     private $transport;
@@ -55,7 +57,7 @@ final class PolicyClient
 
     /**
      * @param array{
-     *   fail?:string, timeout_ms?:int, service_name?:string,
+     *   fail?:string, timeout_ms?:int, service_name?:string, tenant?:string,
      *   transport?:callable, logger?:callable
      * } $options
      *   transport is a test seam: fn(url, body, timeoutMs): [status, body]
@@ -66,6 +68,10 @@ final class PolicyClient
         $this->fail        = $options['fail'] ?? 'closed';
         $this->timeoutMs   = (int) ($options['timeout_ms'] ?? self::DEFAULT_TIMEOUT_MS);
         $this->serviceName = $options['service_name'] ?? null;
+        // The Ruby client reads env['solis.tenant']: the middleware's :tenant,
+        // else the token's. Set it when this service is bound to one workspace.
+        $tenant = trim((string) ($options['tenant'] ?? ''));
+        $this->tenant = $tenant === '' ? null : $tenant;
         $this->transport   = $options['transport'] ?? null;
         $this->logger      = $options['logger'] ?? null;
 
@@ -84,14 +90,19 @@ final class PolicyClient
      * @param Claims|null          $claims   null for a guest (no token at all)
      * @param array<string,mixed>  $resource whatever this service sends
      * @param array<string,mixed>  $context
+     * @param bool                 $listing  true when the caller lists records and reads
+     *                                       only the decision's filters. Such a request
+     *                                       carries no record, so the record's own fields
+     *                                       are absent by design and not reported.
      */
     public function authorize(
         ?Claims $claims,
         string $action,
         array $resource = [],
-        array $context = []
+        array $context = [],
+        bool $listing = false
     ): Decision {
-        return $this->query($this->buildInput($claims, $action, $resource, $context));
+        return $this->query($this->buildInput($claims, $action, $resource, $context), $listing);
     }
 
     /**
@@ -123,7 +134,7 @@ final class PolicyClient
         array $context = []
     ): array {
         if ($claims === null) {
-            return $this->guestInput('', '', $action, $resource, $context);
+            return $this->guestInput('', $this->tenant ?? '', $action, $resource, $context);
         }
 
         $service = $this->serviceName ?? $claims->application();
@@ -138,7 +149,7 @@ final class PolicyClient
                 'sub'           => $claims->subject(),
                 'email'         => $claims->email(),
                 // The workspace this decision is happening in.
-                'tenant'        => $claims->tenant(),
+                'tenant'        => $this->tenant ?? $claims->tenant(),
                 // Every workspace the subject belongs to, not just the active one,
                 // so a rule can ask "is this in a workspace they are in at all".
                 'tenants'       => $claims->tenants(),
@@ -149,7 +160,10 @@ final class PolicyClient
                 // — an app-scoped login takes the tenant from the URL, so a user
                 // whose only membership is elsewhere still gets a token naming
                 // this workspace.
-                'tenant_member' => ($all['tenant_member'] ?? false) === true,
+                // The claim is about the TOKEN's workspace: on a service bound
+                // to another one it vouches for nothing, as for the `tenant:`
+                // principal below.
+                'tenant_member' => $this->memberHere($claims),
                 // Platform roles plus THIS service's app_roles, flattened, so a
                 // rule reads the same for a guest and an authenticated user.
                 'roles'         => $this->effectiveRoles($claims, $service),
@@ -225,13 +239,21 @@ final class PolicyClient
     /**
      * `anyone`, `authenticated`, `sub:<sub>`, `group:<g>`, `entitlement:<e>`, and
      * `tenant:<slug>` for the token's workspace only when the caller is a member
-     * of it: a `tenant:` grant means "every member of that workspace", and a
-     * token can name a workspace its holder does not belong to.
+     * of it and this service is not bound to another one: a `tenant:` grant
+     * means "every member of that workspace", and a token can name a workspace
+     * its holder does not belong to.
+     *
+     * A calling application (a service token from solis-identity, `sub:
+     * app:<slug>`) is `anyone` and `app:<slug>` only: it acts through grants and
+     * rules that name it, never as a signed-in person or a member.
      *
      * @return array<int,string>
      */
     private function principals(Claims $claims): array
     {
+        if (preg_match('/\Aapp:(.+)\z/', $claims->subject(), $m)) {
+            return ['anyone', 'app:' . $m[1]];
+        }
         $all = $claims->all();
         $out = ['anyone', 'authenticated'];
         if ($claims->subject() !== '') {
@@ -243,21 +265,38 @@ final class PolicyClient
         foreach ((array) ($all['entitlements'] ?? []) as $e) {
             $out[] = 'entitlement:' . $e;
         }
-        if (($all['tenant_member'] ?? false) === true && $claims->tenant() !== '') {
+        if ($this->memberHere($claims)) {
             $out[] = 'tenant:' . $claims->tenant();
         }
         return array_values(array_unique($out));
     }
 
-    /** @return array<int,string> */
+    /** The token says its holder is a member of its workspace, and that is the one this service decides in. */
+    private function memberHere(Claims $claims): bool
+    {
+        $tenant = $claims->tenant();
+        return ($claims->get('tenant_member') ?? false) === true && $tenant !== ''
+            && ($this->tenant === null || $this->tenant === $tenant);
+    }
+
+    /**
+     * Workspace roles count only in the token's own workspace: on a service
+     * bound to another one (a caller from another workspace, a service token)
+     * a tenant_admin of elsewhere is no tenant_admin here.
+     *
+     * @return array<int,string>
+     */
     private function effectiveRoles(Claims $claims, string $service): array
     {
-        $mine = $service === '' ? [] : $claims->appRoles($service);
-        return array_values(array_unique(array_merge($claims->roles(), $mine)));
+        $mine  = $service === '' ? [] : $claims->appRoles($service);
+        $token = $claims->tenant();
+        $here  = $this->tenant ?? $token;
+        $workspaceRoles = ($token === '' || $here === '' || $token === $here) ? $claims->roles() : [];
+        return array_values(array_unique(array_merge($workspaceRoles, $mine)));
     }
 
     /** @param array<string,mixed> $input */
-    private function query(array $input): Decision
+    private function query(array $input, bool $listing = false): Decision
     {
         try {
             [$status, $body] = $this->send((string) json_encode(['input' => $input]));
@@ -282,7 +321,7 @@ final class PolicyClient
         }
 
         $decision = Decision::from($result);
-        $absent   = $decision->absentFields();
+        $absent   = $listing ? [] : $decision->absentFields();
         if ($absent !== []) {
             $this->warn(
                 'solis-policy: policy references resource fields not sent: '

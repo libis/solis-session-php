@@ -59,6 +59,53 @@ if (!$claims->hasAppRole('intranet', 'content-editor')) {
 if (!$claims->feePaid()) { /* soft-lock member-only content */ }
 ```
 
+Other options: `tenant` (the workspace this service is bound to; default the token's),
+`token_exchange` and `token_url` (below), `leeway` (clock skew, default 60 s).
+
+`$session->bearerTokenFor($apiKey)` trades a SOLIS API key for a short-lived Bearer token for
+this service, at `POST /<tenant>/<service_name>/auth/token`, for calling other SOLIS services as
+a machine identity. Cached until 30 s before it expires; across PHP-FPM requests too when
+`cache_dir` is set (files written 0600, named by a hash).
+
+### Applications with a token of their own (`token_exchange`)
+
+An application whose token format in solis-identity is `bearer` or `bff` (every workspace
+project, a data API) is left out of the shared `solis_session`: its audience and roles are not
+in it, so the cookie stays small. With `'token_exchange' => true` (needs `service_name`):
+
+- a `solis_session` cookie that does not name the service is verified as identity's session
+  (signature, expiry, `typ: "session"`), traded at `POST /<tenant>/<service_name>/auth/token`
+  for the service's own token, and `authenticate()` returns that token's Claims. One exchange
+  per session (`sid`) until shortly before the token or the session expires; set `cache_dir`
+  so this holds across requests;
+- an `Authorization: ApiKey <key>` header is traded the same way. A key identity refuses falls
+  back to the session cookie;
+- an `Authorization: Bearer` header is used as it comes.
+
+Identity answers a member without a role on the project, or someone from another workspace,
+with a token naming them and no roles. A refused exchange is no session (`authenticate()`
+returns null) and is logged with `error_log`.
+
+```php
+$session = Session::fromIdentityBase('https://identity.example.com', [
+    'service_name' => 'k7m2qx4-p8f2', 'tenant' => 'k7m2qx4',
+    'token_exchange' => true, 'cache_dir' => sys_get_temp_dir(),
+]);
+```
+
+### Links behind Traefik: `ForwardedBaseUrl`
+
+One container can serve several base URLs. Traefik strips the external prefix and passes
+`X-Forwarded-Prefix`, `-Host` and `-Proto`; `ForwardedBaseUrl` believes them only from a trusted
+proxy (default loopback and the private ranges) and otherwise returns the fallback, or null:
+
+```php
+$fwd  = new Solis\Session\ForwardedBaseUrl('https://solis.libis.be/libis/car');
+$base = $fwd->baseUrl();                        // "https://libis.solis.be/car" behind Traefik
+$self = Solis\Session\ForwardedBaseUrl::join($base, 'ex/cars/1');
+$fwd->prefix();                                 // "/car": strip it before routing
+```
+
 ### Claims accessors
 
 | Method | Returns |
@@ -142,6 +189,8 @@ library only asks the question. Mirrors `Solis::Session::PolicyClient` in the Ru
 
 ```php
 $policy = new Solis\Session\PolicyClient('http://opa:8181', ['service_name' => 'dam']);
+// Bound to one workspace? Add 'tenant' => 'kadoc': workspace roles and membership then
+// count only for tokens of that workspace, as the gem does with the middleware's :tenant.
 
 $claims = $session->authenticate();               // null for a guest
 $d = $policy->authorize($claims, 'update', ['type' => 'asset', 'owner' => $asset->owner]);
@@ -170,13 +219,17 @@ solis-identity read them: `sub`, `email`, `tenant`, `tenants`, `authenticated`,
 `tenant_member`, `roles`, `roles_by_application`, `groups`, `entitlements`, `scopes`,
 `principals`.
 
-- `roles` is platform roles plus **this** service's application roles, flattened.
+- `roles` is platform roles plus **this** service's application roles, flattened. Workspace
+  roles count only in the token's own workspace: with `tenant` set to another one, a
+  `tenant_admin` from elsewhere is no `tenant_admin` here.
 - `roles_by_application` is the per-application map from the `app_roles` claim, for a rule
   that deliberately reaches into another application.
 - The application asking is `input.context.service`, not a property of the user.
 - `principals` is what a record's solis-acl grants are matched against: `anyone`,
   `authenticated`, `sub:<sub>`, `group:<g>`, `entitlement:<e>`, and `tenant:<slug>` only when
-  `tenant_member` is true. A guest has `["anyone"]`.
+  `tenant_member` is true (and `tenant` is unset or the same workspace). A guest has
+  `["anyone"]`. A calling application (a service token, `sub: app:<slug>`) has
+  `["anyone", "app:<slug>"]`: it acts through grants that name it, never as a person.
 
 It has the same shape for a guest as for an authenticated user — `sub` null,
 `authenticated` false, `tenant_member` false, `tenants` empty, and the guest role in
@@ -194,7 +247,7 @@ A listing cannot ask "may I read assets", so it asks with no resource and builds
 from `$d->filters()`, a `Filters` object: `visible = OR(allow clauses) AND NOT OR(deny clauses)`.
 
 ```php
-$f = $policy->authorize($claims, 'read')->filters();
+$f = $policy->authorize($claims, 'read', [], [], listing: true)->filters();
 
 if (!$f->isUsable()) {            // a restriction could not be expressed — do not list
     http_response_code(503);
@@ -204,6 +257,9 @@ if ($f->isNone()) { /* nothing is visible: an empty listing is the correct answe
 $rows = $repo->where($f->allow(), $f->deny());
 if (!$f->isComplete()) { /* some allow rule could not be expressed: say the list may be partial */ }
 ```
+
+`listing: true` says the request carries no record, so the record fields the policy
+references are absent by design and not logged as drift.
 
 Absent, malformed and refused filters are **unusable**, never "unrestricted". An incomplete
 *allow* side only costs rows; an incomplete *deny* side would list refused rows, so it makes
@@ -229,6 +285,7 @@ $users = new UsersClient('https://identity.example.com', getenv('SOLIS_USERS_API
 
 $users->create('jane@example.com', 'Jane Doe');   // invited + welcome mail
 $users->find('jane@example.com');                 // array, or null if no such account
+$users->list(['tenant' => 'libis', 'application' => 'todo', 'status' => 'active']); // members
 $users->update('jane@example.com', ['name' => 'Jane R. Doe']);
 $users->disable('jane@example.com');              // keeps everything; enable is a flip
 $users->enable('jane@example.com');
@@ -250,6 +307,91 @@ name. It takes `name`, `roles`, `app_roles`, `api_keys_enabled`, `password`,
 alone. The address and the status are not updatable there — `changeEmail()` also
 notifies the old address, and `enable()`/`disable()` guard against locking
 yourself out, so sending those fields throws rather than being silently ignored.
+
+### Getting a user into a workspace and an application
+
+Situation: in production a person has an account in solis-identity, but no membership in workspace `kadoc`, or no role on the application `todo` there. Access lives in solis-identity, in the account's `memberships[<workspace>]` entry (`roles` and `app_roles`). This library only reads the result from the token: it cannot grant anything, and neither can a service token.
+
+#### What the application sees until then
+
+The shared `solis_session` names in `aud` only the applications the person may use in the session's workspace: those they hold an app role for, those open to every member (core apps such as the workbench), and, for a `tenant_admin`, those open to tenant admins. For an application that is not among them:
+
+| Request | Result |
+|---|---|
+| Browser page, no guest role | With `service_name` set, the token fails the audience check and `authenticate()` returns null; `requireLogin()` redirects to the workspace's login. Identity does not send the person back. A shared-cookie app's login page sends a signed-in user to identity's home (the launcher, where the app is not listed). A cross-domain app (one-time-code handoff) gets a 403 page: *"Your account is not a member of this workspace."* or *"Your account has no access to this application. Ask an administrator for a role on it."* |
+| XHR / JSON client | `requireLogin()` answers `401 {"error":"Unauthorized"}`, not 403. |
+| App with a guest role | `authenticate()` returns null, as for an anonymous visitor: the app cannot tell the two apart. |
+| Member, app open to members, no app role | `authenticate()` returns Claims with no role for this app: `hasAppRole()` is false. |
+| `token_exchange` app (a project) | Identity answers a non-member or a member without a role with a token naming them and no roles (`tenant_member: false` for a non-member). Claims with no roles, and policy sees `authenticated` and `sub:<id>` but no `tenant:<code>` principal. |
+
+
+#### Telling "no access" apart: `access_state` (opt-in)
+
+Off by default, which keeps the behaviour above. With `'access_state' => true`, `Session` checks a token that fails the audience check as identity's session (signature, expiry, `typ: "session"`). When the session is valid, the person is signed in but has no access here:
+
+- `access()` says why: an array with `reason` (`not_a_member`, `no_role`, or `other_workspace`: a member whose session looks through another workspace), `message`, `tenant`, `application`, `email` and `request_access_url`. `hasNoAccess()` is the boolean.
+- `requireLogin()` and `requireRole()` answer 403 instead of a login redirect: JSON `{"error":"no_access","reason":…}` for XHR/JSON clients, else a page saying why, with links to **Request access** (with `access_request_url`), **Your applications** (identity's launcher) and **Sign in with another account**. Call `denyAccess()` to send that answer yourself, or render your own page from `access()`.
+- For an authenticated request whose token holds no role here (a `token_exchange` project) `access()` says why, and nothing is blocked.
+
+No token, an unverifiable token, or another application's token have no access state.
+
+```php
+$session = Session::fromIdentityBase('https://identity.example.com', [
+    'service_name' => 'todo', 'access_state' => true,
+    // optional: your own request form; {tenant} {application} {reason} {email} {return_to}
+    'access_request_url' => 'https://intranet.example.org/access?ws={tenant}&app={application}&back={return_to}',
+]);
+if ($session->authenticate() === null) {
+    $session->requireLogin();   // 403 "no access" page for a signed-in non-member, else the login redirect
+}
+```
+
+#### Who can grant it, and where
+
+| Who | Person not yet a member of the workspace | Member without a role on the app |
+|---|---|---|
+| **tenant_admin** of that workspace | **Invite them.** UI: the workspace's Members card (*Invite*). API: `POST /api/tenants/<code>/invitations` with `{"address": "...", "roles": ["user"], "app_roles": {"todo": ["editor"]}}`. A tenant_admin cannot add an existing account directly: `GET`/`PATCH /api/users/<ref>` answer 403 *"User is not a member of '<code>'"*, and `POST /api/users` answers 409 because the address exists. | UI: `/users/<ref>/edit`, *Memberships & roles*, or bulk *Add membership* on `/users`. API: `PATCH /api/users/<ref>` with `{"app_roles": {...}}`. |
+| **super_admin** | Add the membership directly. UI: `/users/<ref>/edit` or bulk memberships on `/users`. API: `PATCH /api/users/<ref>` with `{"tenant": "kadoc", "roles": ["user"], "app_roles": {"todo": ["editor"]}}`. Inviting works too. | The same `PATCH`, naming `tenant`. |
+| **Service token** (`sub: app:<slug>`) | Cannot. The admin API needs a person's token or API key with `tenant_admin` or `super_admin`. | Cannot. |
+| **The person themself** | Cannot request access in identity. They need an invitation, or an administrator. With `access_request_url` the app can link them to a request form of your own. | Cannot. |
+
+The API calls take `Authorization: ApiKey <key>` (the key of an account holding the role) or `Bearer <session token>`. `<ref>` is the account id (the JWT `sub`) or the address.
+
+Rules worth knowing:
+
+- **An invitation is an offer, not a grant.** It is accepted when the person signs in with the address it was sent to, verified. Acceptance adds the membership and the invited app roles, then re-issues the session into that workspace. It is refused (422/403/429/503, with a `reason`) when invitations are off for the workspace, the seats are used up, no mail server is configured, the app is not one of the workspace's, a role is not in the app's vocabulary, the inviter does not hold the app role themself (unless they own the workspace), or `tenant_admin` is offered by someone other than the owner. `context` (up to 2 KB of JSON) comes back on the events feed, for a service that wants to know when its invitation was accepted.
+- **`PATCH /api/users/<ref>` replaces `app_roles` for that membership.** Send the whole map: `{"todo": ["editor"]}` drops a role the person had on `cms` in the same workspace. An empty list removes access to that app. `roles` is replaced the same way, and only a super_admin can hand out `super_admin`.
+- **The new role is in the next token, not the current one.** An accepted invitation re-issues the session. After an administrator's change, the person signs in again or switches workspace (`POST /auth/tenant/switch`). A `token_exchange` app sees the change once its cached token for the session expires: identity resolves roles afresh at each exchange.
+
+From PHP, with an administrator's API key, never the visitor's session:
+
+```php
+$users = new UsersClient('https://identity.example.com', getenv('SOLIS_ADMIN_API_KEY'));
+
+// tenant_admin key: a MEMBER gets a role. app_roles is replaced: send the whole map.
+$jane    = $users->find('jane@example.com');                 // throws, code 403, when not a member
+$current = $jane['memberships']['kadoc']['app_roles'] ?? [];
+$users->update('jane@example.com', ['app_roles' => ['todo' => ['editor']] + $current]);
+
+// super_admin key: also adds the membership itself.
+$users->update('jane@example.com', ['tenant' => 'kadoc', 'roles' => ['user'], 'app_roles' => ['todo' => ['editor']]]);
+```
+
+A non-member is invited:
+
+```php
+use Solis\Session\InvitationsClient;
+use Solis\Session\InvitationsException;
+
+$invitations = new InvitationsClient('https://identity.example.com', getenv('SOLIS_ADMIN_API_KEY')); // tenant_admin's key
+try {
+    $invitations->invite('kadoc', 'jane@example.com', ['app_roles' => ['todo' => ['editor']], 'context' => ['from' => 'todo']]);
+} catch (InvitationsException $e) {
+    error_log($e->getCode() . ' ' . $e->reason());   // e.g. 422 role_not_held
+}
+$invitations->list('kadoc');           // ['invitations' => [...], 'seats_used' => 2, 'limit' => 10, 'enabled' => true]
+$invitations->revoke('kadoc', $id);
+```
 
 #### Account expiry
 
@@ -329,6 +471,8 @@ page trees. Page-tree ACLs then use the mapped Grav groups.
 - Guest role: `app_guest_roles[service_name]` in
   `<identityBase><mountpoint>/.well-known/openid-configuration` (fail-open to
   no-guest when identity is unreachable)
+- Own tokens (`token_exchange`): `POST <identityBase><mountpoint>/<tenant>/<service_name>/auth/token`
+  with the session cookie or `Authorization: ApiKey`
 - Signature: RS256 only; `exp`/`nbf`/`iat` enforced with 60 s leeway
 - Audience: with `service_name` set, `aud` must contain it (array or string form);
   otherwise the request is treated as having no session. Without `service_name`,
@@ -363,7 +507,7 @@ together — commit them as a set.
 Runs clean on PHP 8.2:
 
 ```
-OK (64 tests, 128 assertions)
+OK (178 tests, 360 assertions)
 ```
 
 No PHP on hand? The suite runs in a container with nothing else installed:

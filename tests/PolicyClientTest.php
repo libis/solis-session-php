@@ -348,6 +348,44 @@ final class PolicyClientTest extends TestCase
         self::assertNotContains('tenant:kadoc', $this->lastInput()['user']['principals']);
     }
 
+    // A service token from solis-identity (`sub: app:<slug>`) is no person:
+    // only grants and rules naming `app:<slug>` reach it.
+    public function testACallingApplicationIsAnyoneAndItself(): void
+    {
+        $claims = new Claims(['sub' => 'app:k7m2qx4-p8f2', 'tenant' => 'kadoc', 'tenant_member' => true, 'groups' => ['staff']]);
+        $this->client($this->transport())->authorize($claims, 'read');
+        self::assertSame(['anyone', 'app:k7m2qx4-p8f2'], $this->lastInput()['user']['principals']);
+    }
+
+    // A tenant_admin of another workspace is none in this one.
+    public function testWorkspaceRolesCountOnlyInTheTokensOwnWorkspace(): void
+    {
+        $this->client($this->transport(), ['tenant' => 'abv'])->authorize($this->claims(), 'read');
+        $roles = $this->lastInput()['user']['roles'];
+        self::assertNotContains('tenant_admin', $roles);
+        self::assertContains('editor', $roles, 'this service\'s application roles still count');
+
+        $this->client($this->transport(), ['tenant' => 'kadoc'])->authorize($this->claims(), 'read');
+        self::assertContains('tenant_admin', $this->lastInput()['user']['roles']);
+    }
+
+    public function testNoTenantPrincipalWhenTheServiceIsBoundToAnotherWorkspace(): void
+    {
+        $this->client($this->transport(), ['tenant' => 'abv'])->authorize($this->claims(), 'read');
+        $input = $this->lastInput();
+        self::assertNotContains('tenant:kadoc', $input['user']['principals']);
+        self::assertSame('abv', $input['user']['tenant'], 'the workspace this decision happens in');
+    }
+
+    public function testNotAMemberWhenTheServiceIsBoundToAnotherWorkspace(): void
+    {
+        $this->client($this->transport(), ['tenant' => 'abv'])->authorize($this->claims(), 'read');
+        self::assertFalse($this->lastInput()['user']['tenant_member']);
+
+        $this->client($this->transport())->authorize($this->claims(), 'read');
+        self::assertTrue($this->lastInput()['user']['tenant_member']);
+    }
+
     public function testNullClaimsProduceAGuestShape(): void
     {
         $this->client($this->transport())->authorize(null, 'read');
@@ -475,5 +513,16 @@ final class PolicyClientTest extends TestCase
 
         self::assertStringContainsString('lifecycle_state', implode("\n", $this->logged),
             'schema drift must be findable before it is an incident');
+    }
+
+    // A listing sends no record, so a record's fields are absent by design; its
+    // drift signal would be noise.
+    public function testAListingDoesNotReportTheFieldsOfARecord(): void
+    {
+        $decision = $this->client($this->transport(200, ['allow' => true, 'absent_fields' => ['owner']]))
+                         ->authorize($this->claims(), 'read', [], [], true);
+
+        self::assertSame(['owner'], $decision->absentFields());
+        self::assertSame([], $this->logged);
     }
 }

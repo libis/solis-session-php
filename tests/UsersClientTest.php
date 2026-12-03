@@ -286,4 +286,35 @@ final class UsersClientTest extends TestCase
         );
         $this->assertSame([], $this->calls, 'building the link must not call identity');
     }
+
+    // ── list ─────────────────────────────────────────────────────────────────
+
+    public function testListAsksForOneWorkspacesMembersFilteringOnlyWhenGiven(): void
+    {
+        $body = (string) json_encode(['users' => [['id' => 'u-1', 'email' => 'jane@example.com']]]);
+        $c = $this->client($this->transport(200, $body));
+
+        self::assertSame([['id' => 'u-1', 'email' => 'jane@example.com']],
+            $c->list(['tenant' => 'libis', 'application' => 'todo', 'status' => 'active']));
+        self::assertSame('GET', $this->calls[0]['method']);
+        self::assertSame('https://identity.example.com/api/users?tenant=libis&application=todo&status=active', $this->calls[0]['url']);
+
+        $c->list();
+        self::assertSame('https://identity.example.com/api/users', $this->calls[1]['url']);
+
+        $c->list(['tenant' => 'a b', 'application' => '']);
+        self::assertSame('https://identity.example.com/api/users?tenant=a%20b', $this->calls[2]['url']);
+    }
+
+    public function testListWithoutUsersIsEmpty(): void
+    {
+        self::assertSame([], $this->client($this->transport(200, '{}'))->list());
+    }
+
+    public function testListOfAnotherWorkspaceIsRefusedForATenantAdmin(): void
+    {
+        $this->expectException(Exception::class);
+        $this->expectExceptionCode(403);
+        $this->client($this->transport(403, '{"error":"forbidden"}'))->list(['tenant' => 'other']);
+    }
 }
