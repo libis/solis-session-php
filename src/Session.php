@@ -36,14 +36,53 @@ final class Session
     /** @var callable(string):string|null */
     private $fetcher;
 
+    private ?string $tenant;
+    private bool $tokenExchange;
+    private ?TokenExchange $exchange = null;
+    private ?string $tokenUrl;
+
+    private bool $accessState;
+    private ?string $accessRequestUrl;
+    private ?string $logoutUrl;
+
     private ?Claims $claims = null;
     private bool $evaluated = false;
+    private ?string $token = null;
+    /** @var array<string,mixed>|null */
+    private ?array $access = null;
+    private bool $accessEvaluated = false;
 
     /**
      * @param array{
-     *   mountpoint?:string, service_name?:string, jwks_ttl?:int,
-     *   cache_dir?:string, leeway?:int, fetcher?:callable, jwks?:Jwks
+     *   mountpoint?:string, service_name?:string, tenant?:string, jwks_ttl?:int,
+     *   cache_dir?:string, leeway?:int, fetcher?:callable, jwks?:Jwks,
+     *   token_exchange?:bool, token_url?:string, exchange?:TokenExchange,
+     *   access_state?:bool, access_request_url?:string, logout_url?:string
      * } $options
+     *
+     * tenant:         the workspace this service is bound to; default the token's.
+     * token_exchange: tokens of its own (an application whose token format in
+     *                 identity is bearer or bff, e.g. a workspace's data API
+     *                 project). A solis_session cookie that does not name this
+     *                 service is verified as identity's session (signature,
+     *                 expiry, typ "session") and traded at
+     *                 POST /<tenant>/<service_name>/auth/token for this
+     *                 service's own token; an `Authorization: ApiKey <key>`
+     *                 header is traded the same way. A failed exchange is an
+     *                 unauthenticated request. Needs service_name. Default false.
+     * token_url:      overrides the derived token endpoint.
+     * exchange:       a TokenExchange to use (default one built with cache_dir).
+     * access_state:   signed in, but no access here. When true, a valid session
+     *                 that does not name this service (no membership, no role,
+     *                 or another workspace) is told apart from no session:
+     *                 access() says why, and requireLogin()/requireRole()
+     *                 answer 403 with a page or JSON instead of a login
+     *                 redirect that would not help. Needs service_name.
+     *                 Default false.
+     * access_request_url: where a person asks for access, a template with
+     *                 {tenant} {application} {reason} {email} {return_to}.
+     * logout_url:     identity's logout, linked from the no-access page
+     *                 (default <identityBase><mountpoint>/logout).
      */
     public function __construct(string $identityBase, array $options = [])
     {
@@ -57,6 +96,21 @@ final class Session
         $this->serviceName = $options['service_name'] ?? null;
         $this->leeway = (int) ($options['leeway'] ?? 60);
         $this->fetcher = $options['fetcher'] ?? null;
+        $tenant = trim((string) ($options['tenant'] ?? ''));
+        $this->tenant = $tenant === '' ? null : $tenant;
+        $tokenUrl = trim((string) ($options['token_url'] ?? ''));
+        $this->tokenUrl = $tokenUrl === '' ? null : $tokenUrl;
+        $this->tokenExchange = ($options['token_exchange'] ?? false) === true && (string) $this->serviceName !== '';
+        $this->accessState = ($options['access_state'] ?? false) === true && (string) $this->serviceName !== '';
+        $requestUrl = trim((string) ($options['access_request_url'] ?? ''));
+        $this->accessRequestUrl = $requestUrl === '' ? null : $requestUrl;
+        $logoutUrl = trim((string) ($options['logout_url'] ?? ''));
+        $this->logoutUrl = $logoutUrl === '' ? null : $logoutUrl;
+        if (isset($options['exchange']) && $options['exchange'] instanceof TokenExchange) {
+            $this->exchange = $options['exchange'];
+        } elseif ($this->tokenExchange || isset($options['cache_dir'])) {
+            $this->exchange = new TokenExchange(isset($options['cache_dir']) ? ['cache_dir' => (string) $options['cache_dir']] : []);
+        }
 
         if (isset($options['jwks']) && $options['jwks'] instanceof Jwks) {
             $this->jwks = $options['jwks'];
@@ -85,18 +139,122 @@ final class Session
             return $this->claims;
         }
         $this->evaluated = true;
-        $token = $this->extractToken();
-        if ($token === null) {
-            return $this->claims = null;
+        $token   = $this->token = $this->extractToken();
+        $payload = $token === null ? null : $this->verify($token, $this->serviceName);
+        if ($payload === null && $this->tokenExchange) {
+            $payload = $this->exchangedPayload($token);
         }
-        try {
-            // With service_name set, the token must name this service in `aud`,
-            // exactly as the Ruby middleware requires — otherwise a token issued
-            // for any other application would be accepted here.
-            $payload = Jwt::verify($token, $this->jwks, $this->leeway, null, $this->serviceName);
-            return $this->claims = new Claims($payload);
-        } catch (Exception) {
-            return $this->claims = null;
+        return $this->claims = $payload === null ? null : new Claims($payload);
+    }
+
+    /**
+     * A short-lived Bearer token for this service, traded for a SOLIS API key
+     * (cached; across requests too with cache_dir). For calling other SOLIS
+     * services as a machine identity. $tenant picks the workspace when the
+     * session has no `tenant` of its own. Throws Exception on failure.
+     */
+    public function bearerTokenFor(string $apiKey, ?string $tenant = null): string
+    {
+        $url = $this->tokenUrl($tenant);
+        if ($url === null) {
+            throw new Exception('no token endpoint: configure service_name (and tenant) or token_url');
+        }
+        $this->exchange ??= new TokenExchange();
+        return $this->exchange->forApiKey($apiKey, $url);
+    }
+
+    /**
+     * This service's token URL for workspace $tenant: the configured token_url,
+     * else /<tenant>/<service_name>/auth/token with the configured workspace,
+     * else $tenant, else 'system'. Null without a service_name.
+     */
+    public function tokenUrl(?string $tenant = null): ?string
+    {
+        if ($this->tokenUrl !== null) {
+            return $this->tokenUrl;
+        }
+        if ((string) $this->serviceName === '') {
+            return null;
+        }
+        $slug = $this->tenant ?? (($tenant ?? '') !== '' ? $tenant : 'system');
+        return $this->identityBase . $this->mountpoint . '/' . rawurlencode((string) $slug)
+            . '/' . rawurlencode((string) $this->serviceName) . '/auth/token';
+    }
+
+    /** The workspace this service is bound to (option `tenant`), or null. */
+    public function tenant(): ?string
+    {
+        return $this->tenant;
+    }
+
+    /**
+     * Why a signed-in person cannot use this application, or null: an array
+     * with reason (not_a_member / no_role / other_workspace), message, tenant,
+     * application, session_tenant, sub, email and request_access_url. Null
+     * unless built with 'access_state' => true.
+     *
+     * For a request without a usable token for this service it is computed
+     * from identity's session (audience not checked); for an authenticated one
+     * (a token_exchange project answers a non-member with a token without
+     * roles) from its token, without blocking anything.
+     *
+     * @return array<string,mixed>|null
+     */
+    public function access(): ?array
+    {
+        if (!$this->accessState) {
+            return null;
+        }
+        if ($this->accessEvaluated) {
+            return $this->access;
+        }
+        $claims = $this->authenticate();
+        $this->accessEvaluated = true;
+        if ($claims !== null) {
+            return $this->access = AccessState::forToken($claims->all(), $this->serviceName, $this->tenant,
+                $this->accessRequestUrl, $this->currentUrl());
+        }
+        if ($this->token === null) {
+            return $this->access = null;
+        }
+        return $this->access = AccessState::forSession($this->verify($this->token, null), $this->serviceName,
+            $this->tenant, $this->accessRequestUrl, $this->currentUrl());
+    }
+
+    /** True when the person is signed in at identity but has no access here. */
+    public function hasNoAccess(): bool
+    {
+        return $this->access() !== null;
+    }
+
+    /** identity's home: the launcher, listing the applications a person has. */
+    public function launcherUrl(): string
+    {
+        return $this->identityBase . $this->mountpoint . '/';
+    }
+
+    /**
+     * Answers 403 for a signed-in person without access: AccessState JSON for
+     * XHR/JSON clients, else the page saying why, with the ways on. Does not
+     * return unless $exit is false. Does nothing without an access state.
+     */
+    public function denyAccess(bool $exit = true): void
+    {
+        $state = $this->access();
+        if ($state === null) {
+            return;
+        }
+        http_response_code(403);
+        if ($this->isXhrOrJson()) {
+            header('Content-Type: application/json');
+            echo AccessState::json($state);
+        } else {
+            header('Content-Type: text/html; charset=utf-8');
+            echo AccessState::html($state, $this->launcherUrl(),
+                $this->logoutUrl ?? $this->identityBase . $this->mountpoint . '/logout');
+        }
+        if ($exit) {
+            exit;
         }
     }
 
@@ -119,6 +277,11 @@ final class Session
      */
     public function requireLogin(?string $tenant = null, bool $exit = true): void
     {
+        // Signed in already (access_state): a login would not help.
+        if ($this->authenticate() === null && $this->access() !== null) {
+            $this->denyAccess($exit);
+            return;
+        }
         if ($this->isXhrOrJson()) {
             http_response_code(401);
             header('Content-Type: application/json');
@@ -196,6 +359,61 @@ final class Session
 
     // ── Internals ───────────────────────────────────────────────────────────
 
+    /** @return array<string,mixed>|null the verified payload, or null */
+    private function verify(string $token, ?string $audience): ?array
+    {
+        try {
+            // With service_name set, the token must name this service in `aud`,
+            // exactly as the Ruby middleware requires — otherwise a token issued
+            // for any other application would be accepted here.
+            return Jwt::verify($token, $this->jwks, $this->leeway, null, $audience);
+        } catch (Exception) {
+            return null;
+        }
+    }
+
+    /**
+     * This service's own token for the request, verified, or null: the
+     * session cookie traded at identity, or an `ApiKey` header traded the same
+     * way. Never throws; a refusal is logged and counts as no token.
+     *
+     * @return array<string,mixed>|null
+     */
+    private function exchangedPayload(?string $token): ?array
+    {
+        $auth = (string) ($_SERVER['HTTP_AUTHORIZATION'] ?? '');
+        if (preg_match('/\AApiKey\s+(\S+)\z/i', $auth, $m)) {
+            try {
+                $own = $this->verify($this->bearerTokenFor($m[1]), $this->serviceName);
+                if ($own !== null) {
+                    return $own;
+                }
+            } catch (Exception $e) {
+                // A key identity refuses is no reason to ignore a valid session
+                // sent along (a stray header): the session cookie is next.
+                error_log('[solis-session] token exchange refused: ' . $e->getMessage());
+            }
+        }
+        $cookie = (string) ($_COOKIE[self::COOKIE_NAME] ?? '');
+        if ($cookie === '' || $cookie !== $token) {
+            return null;
+        }
+        $session = $this->verify($cookie, null);
+        if ($session === null || ($session['typ'] ?? null) !== 'session') {
+            return null;
+        }
+        $url = $this->tokenUrl(isset($session['tenant']) ? (string) $session['tenant'] : null);
+        if ($url === null || $this->exchange === null) {
+            return null;
+        }
+        try {
+            return $this->verify($this->exchange->forSession($cookie, $session, $url), $this->serviceName);
+        } catch (Exception $e) {
+            error_log('[solis-session] token exchange refused: ' . $e->getMessage());
+            return null;
+        }
+    }
+
     private function extractToken(): ?string
     {
         if (!empty($_COOKIE[self::COOKIE_NAME])) {
@@ -238,6 +456,7 @@ final class Session
         if ($this->fetcher !== null) {
             return ($this->fetcher)($url);
         }
+        // Short, so an unreachable identity does not stall the page.
         $ctx = stream_context_create(['http' => ['timeout' => 5], 'https' => ['timeout' => 5]]);
         $body = @file_get_contents($url, false, $ctx);
         if ($body === false) {
