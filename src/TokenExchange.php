@@ -85,6 +85,16 @@ final class TokenExchange
         });
     }
 
+    /** Drops the cached token of one key at one route: it stopped holding. */
+    public function forget(string $apiKey, string $tokenUrl): void
+    {
+        $key = self::cacheKey('api_key', $tokenUrl, $apiKey);
+        unset($this->cache[$key]);
+        if ($this->cacheDir !== null) {
+            @unlink($this->cacheDir . '/solis_token_' . $key . '.json');
+        }
+    }
+
     public function clear(): void
     {
         $this->cache = [];
@@ -100,8 +110,7 @@ final class TokenExchange
     /** @param callable():array{0:string,1:int} $fetch */
     private function cached(string $kind, string $tokenUrl, string $id, int $limitExp, callable $fetch): string
     {
-        // Hashed: the key holds a session token or an API key.
-        $key = hash('sha256', $kind . "\0" . $tokenUrl . "\0" . $id);
+        $key = self::cacheKey($kind, $tokenUrl, $id);
         $now = ($this->clock)();
 
         $hit = $this->cache[$key] ?? $this->readFile($key);
@@ -119,6 +128,12 @@ final class TokenExchange
         $this->cache[$key] = ['token' => $token, 'until' => $until, 'at' => $now];
         $this->writeFile($key, $this->cache[$key]);
         return $token;
+    }
+
+    /** Hashed: the key holds a session token or an API key. */
+    private static function cacheKey(string $kind, string $tokenUrl, string $id): string
+    {
+        return hash('sha256', $kind . "\0" . $tokenUrl . "\0" . $id);
     }
 
     /**

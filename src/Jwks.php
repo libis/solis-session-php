@@ -165,10 +165,14 @@ final class Jwks
                 return $cached;
             }
         }
-        $body = $this->fetch($this->url);
+        try {
+            $body = $this->fetch($this->url);
+        } catch (\Throwable $e) {
+            throw new JwksUnavailableException($e->getMessage(), 0, $e);
+        }
         $doc = json_decode($body, true);
         if (!is_array($doc)) {
-            throw new Exception('JWKS endpoint returned invalid JSON');
+            throw new JwksUnavailableException('JWKS endpoint returned invalid JSON');
         }
         $this->writeCache($doc);
         $this->pemCache = []; // invalidate reconstructed PEMs on refresh

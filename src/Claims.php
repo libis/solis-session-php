@@ -76,7 +76,29 @@ final class Claims
     /** @return string[] */
     public function groups(): array
     {
-        return array_map('strval', (array) ($this->claims['groups'] ?? []));
+        $raw = $this->claims['groups'] ?? [];
+        // Keycloak sends one comma-separated string.
+        $list = is_string($raw) ? explode(',', $raw) : (array) $raw;
+        return array_values(array_filter(array_map(static fn ($g): string => trim((string) $g), $list),
+            static fn (string $g): bool => $g !== ''));
+    }
+
+    /** The workspace's name for people. */
+    public function tenantName(): string
+    {
+        return (string) ($this->claims['tenant_name'] ?? '');
+    }
+
+    /** @return array<string,mixed> app_name, primary_color, secondary_color, logo_url */
+    public function branding(): array
+    {
+        return (array) ($this->claims['branding'] ?? []);
+    }
+
+    /** True when the account may create API keys. */
+    public function apiKeysEnabled(): bool
+    {
+        return ($this->claims['api_keys_enabled'] ?? false) === true;
     }
 
     /**
