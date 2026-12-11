@@ -25,7 +25,7 @@ composer require solis/session-php
 # or vendor the src/ directory directly and use tests/bootstrap.php's PSR-4 fallback
 ```
 
-Requires PHP ≥ 8.1 with `ext-openssl` and `ext-json` (both standard).
+Requires PHP ≥ 8.1 with `ext-openssl`, `ext-json` and `ext-curl`.
 
 ## Usage
 
@@ -58,6 +58,98 @@ if (!$claims->hasAppRole('intranet', 'content-editor')) {
 // Membership/fee status projected by the registry via the :kv resolver:
 if (!$claims->feePaid()) { /* soft-lock member-only content */ }
 ```
+
+### The whole request: `protect()`
+
+What the Ruby middleware and the Nuxt module do for every request, as one call at the top of a
+front controller:
+
+```php
+$claims = $session->protect();   // sends the login redirect, 401, 403 or lobby trip itself
+```
+
+`handle()` is the same without sending: it returns a `Solis\Session\Response` (`status`,
+`headers`, `body`), or null to go on, for a framework with a response object of its own. The
+features below work through these two; `authenticate()`, `requireLogin()` and the rest stay for
+doing it by hand.
+
+| Option | Default | |
+| --- | --- | --- |
+| `skip_paths` | `[]` | Path prefixes left alone |
+| `on_failure` | `redirect` | `halt_401` for an API. XHR and JSON clients always get 401 |
+| `default_app_role` | none | Let guests in with this role; `true` takes the one identity advertises for the service. Unlike in Ruby and Nuxt it is not looked up unless asked: without `cache_dir` that is a call per request |
+| `login_url`, `logout_url` | derived | |
+| `identity_public_url` | identity's base | Identity as browsers reach it, when the base is an internal address |
+| `cookie_name` | `solis_session` | |
+| `debug` | off | Log why a request was not authenticated; also `SOLIS_SESSION_DEBUG=1`. Never the token itself |
+
+Helpers: `requireAppRole([...])`, `hasAppRole(...)`, `appRoles()`, `isGuest()`,
+`authorize($action, $resource)` and `policyDecision()` (options `opa_url`, `policy_fail`,
+`policy_timeout_ms`), `logout()`, and `navbar()`, which returns identity's navbar as HTML to print.
+
+### solis-lobby gate (`lobby`)
+
+```php
+$session = Session::fromIdentityBase('https://ident.libis.be', [
+    'service_name' => 'intranet',
+    'cache_dir'    => '/var/cache/intranet',
+    'lobby'        => ['url' => 'https://ident.libis.be/_lobby', 'issuer' => 'https://ident.libis.be'],
+]);
+$claims = $session->protect();
+// or by hand, after the login check:
+// $session->requireLobby();
+```
+
+Sends a browser through the lobby once per login session per service. `url` is the lobby as the
+browser reaches it; `issuer` must equal the lobby's `LOBBY_ISSUER`; `service_name` is required. The
+service has to be on a host under the lobby's `LOBBY_COOKIE_DOMAIN`. Set `cache_dir`: without it
+every page load fetches the lobby's keys.
+
+Only page loads (GET/HEAD, HTML) of a person signed in by cookie are ever redirected. **It fails
+open** on every doubt (lobby down, keys unreachable, no `sid`, a loop, any error) and logs why: it
+is a notice board, not a lock. Other `lobby` keys: `jwks_url`, `health_url`, `enabled` (also
+`SOLIS_LOBBY_ENABLED=false`), `max_redirects` (5), `cookie_name`, `jwks_ttl` (3600), `health_ttl`
+(30), `health_timeout_ms` (300).
+
+### Data endpoints: `anonymous` and `bearer_only`
+
+```php
+$session = Session::fromIdentityBase('http://identity:9898', [
+    'service_name' => 'libis-pc4f', 'tenant' => 'libis', 'identity_public_url' => 'https://ident.libis.be',
+    'anonymous' => true, 'bearer_only' => true,
+]);
+$session->protect();
+$decision = $session->authorize('read', ['type' => 'asset']);
+```
+
+- `anonymous`, the open lane: no token is nobody (`isAnonymous()`, no role, never the guest role),
+  and policy decides what nobody may have. An Authorization header that does not hold is a 401.
+- `bearer_only`, the protected lane: cookies are never read, and an `ApiKey` is a 401 whose JSON
+  names identity's token route (`token_url`).
+
+Scripts trade their key with `BearerClient`, which retries once on a 401:
+
+```php
+$client = Solis\Session\BearerClient::discover('https://data.example/kadoc/todo', getenv('SOLIS_API_KEY'));
+$lists  = json_decode($client->get('https://data.example/kadoc/todo/todo_lists')['body'], true);
+```
+
+From the shell, `bin/solis-token` prints the Bearer (key in `SOLIS_API_KEY` or `--key-file`, never
+on the command line):
+
+```bash
+curl -H "Authorization: Bearer $(vendor/bin/solis-token --endpoint https://data.example/kadoc/todo)" https://data.example/kadoc/todo/todo_lists
+```
+
+### Signing in where the shared cookie does not reach
+
+- `code_handoff` (with `client_secret`): an application on another registrable domain. Identity
+  sends the browser back with a one-time `_code`, traded for a token kept in `cookie_name` on this
+  host. Also `exchange_url`, `cookie_domain`, `cookie_secure` (`auto`), `cookie_samesite`,
+  `cookie_max_age`, `max_redirects` (a loop ends in a 508).
+- `app_cookie`: an application beside others on one host, with its own token in a cookie scoped to
+  its own path. `signInUrl()` (`/_login?next=…`) and `signOutUrl()` (`/_logout`); needs
+  `service_name`, `tenant` and, behind a proxy, `public_url`. Route both paths to the front controller.
 
 Other options: `tenant` (the workspace this service is bound to; default the token's),
 `token_exchange` and `token_url` (below), `leeway` (clock skew, default 60 s).
@@ -114,7 +206,8 @@ $fwd->prefix();                                 // "/car": strip it before routi
 | `tenant()`, `application()` | active tenant / app slugs |
 | `roles()`, `hasRole($r)`, `isSuperAdmin()` | tenant roles |
 | `appRoles($app)`, `hasAppRole($app,$r)` | per-application roles (working groups) |
-| `groups()` | groups claim |
+| `groups()` | groups claim (a list, or Keycloak's comma-separated string) |
+| `tenantName()`, `branding()`, `apiKeysEnabled()` | the workspace's name and branding; may create API keys |
 | `feePaid()` | registry `fee_paid` projection (absent → false) |
 | `get($key, $default)`, `all()` | raw claim access |
 

@@ -1,0 +1,26 @@
+#!/usr/bin/env php
+<?php
+// Prints a Bearer for a SOLIS data endpoint, traded from SOLIS_API_KEY.
+// See Solis\Session\TokenCommand.
+
+declare(strict_types=1);
+
+// As a dependency (vendor/solis/session-php/bin), in its own checkout, or with no Composer at all.
+$autoload = null;
+foreach ([$GLOBALS['_composer_autoload_path'] ?? null, __DIR__ . '/../../../autoload.php', __DIR__ . '/../vendor/autoload.php'] as $file) {
+    if ($file !== null && is_file($file)) {
+        $autoload = $file;
+        break;
+    }
+}
+if ($autoload !== null) {
+    require $autoload;
+} else {
+    spl_autoload_register(static function (string $class): void {
+        if (str_starts_with($class, 'Solis\\Session\\')) {
+            require __DIR__ . '/../src/' . str_replace('\\', '/', substr($class, 14)) . '.php';
+        }
+    });
+}
+
+exit(Solis\Session\TokenCommand::run(array_slice($argv, 1), STDOUT, STDERR));

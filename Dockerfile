@@ -57,6 +57,7 @@ COPY composer.json ./
 RUN composer install --no-interaction --no-progress --no-scripts
 
 COPY phpunit.xml ./
+COPY bin/ ./bin/
 COPY src/ ./src/
 COPY tests/ ./tests/
 

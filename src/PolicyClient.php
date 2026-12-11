@@ -109,14 +109,18 @@ final class PolicyClient
      * Convenience for a guest-mode service: the app's guest role, no token.
      *
      * @param array<string,mixed> $resource
+     * @param array<string,mixed> $context
+     * @param bool                $listing  as for authorize()
      */
     public function authorizeGuest(
         string $guestRole,
         string $tenant,
         string $action,
-        array $resource = []
+        array $resource = [],
+        array $context = [],
+        bool $listing = false
     ): Decision {
-        return $this->query($this->guestInput($guestRole, $tenant, $action, $resource));
+        return $this->query($this->guestInput($guestRole, $tenant, $action, $resource, $context), $listing);
     }
 
     /**
@@ -173,7 +177,7 @@ final class PolicyClient
                 // name a rule reaching into another application silently never
                 // fired — which for a deny rule is fail-open.
                 'roles_by_application' => $all['app_roles'] ?? [],
-                'groups'        => $claims->groups(),
+                'groups'        => array_values(array_map('strval', (array) ($all['groups'] ?? []))),
                 'entitlements'  => array_values((array) ($all['entitlements'] ?? [])),
                 'scopes'        => array_values((array) ($all['scopes'] ?? [])),
                 // Who the caller is, in the vocabulary a record's grants name
@@ -259,7 +263,7 @@ final class PolicyClient
         if ($claims->subject() !== '') {
             $out[] = 'sub:' . $claims->subject();
         }
-        foreach ($claims->groups() as $g) {
+        foreach ((array) ($all['groups'] ?? []) as $g) {
             $out[] = 'group:' . $g;
         }
         foreach ((array) ($all['entitlements'] ?? []) as $e) {
