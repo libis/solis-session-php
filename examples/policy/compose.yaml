@@ -1,0 +1,21 @@
+# OPA beside the example, serving the policy in ./policy and reloading it on
+# every save (--watch). The app asks it at http://127.0.0.1:8181.
+#
+#   docker compose up -d opa            # the policy engine
+#   docker compose run --rm test        # the policy's own tests
+services:
+  opa:
+    image: openpolicyagent/opa:1.23.3
+    command: ["run", "--server", "--addr", "0.0.0.0:8181", "--watch", "/policy"]
+    ports:
+      - "127.0.0.1:8181:8181"
+    volumes:
+      - ./policy:/policy:ro
+
+  test:
+    image: openpolicyagent/opa:1.23.3
+    command: ["test", "/policy", "/tests", "-v"]
+    profiles: ["test"]
+    volumes:
+      - ./policy:/policy:ro
+      - ./tests:/tests:ro
