@@ -223,7 +223,8 @@ final class LobbyGate
             return null;
         }
         return Response::redirect($this->url . '/' . rawurlencode($this->serviceName) . '/enter?return_to='
-            . urlencode(Url::with($url, self::COUNTER_PARAM, (string) ($counter + 1))));
+            . urlencode(Url::with($url, self::COUNTER_PARAM, (string) ($counter + 1))))
+            ->withHeader('Cache-Control', 'no-store');
     }
 
     /** Cached whichever way it came out: a lobby that is down costs one slow probe per interval, not one per visit. */

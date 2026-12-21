@@ -55,6 +55,7 @@ final class LobbyGateTest extends TestCase
         self::assertSame(302, $r->status);
         self::assertSame(self::LOBBY . '/shop/enter?return_to=' . urlencode($back), $r->header('Location'));
         self::assertSame('no-store', $r->header('Cache-Control'));
+        self::assertSame('no-store', $r->header('Cache-Control'));
     }
 
     public function testWithoutAPassThePersonGoesThroughTheLobby(): void
