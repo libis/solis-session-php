@@ -141,6 +141,39 @@ final class SessionHandleTest extends TestCase
         self::assertSame(403, http_response_code());
     }
 
+    public function testRequireRoleAnswersForbiddenAsJson(): void
+    {
+        $_COOKIE['solis_session'] = self::token(['roles' => ['user']]);
+        self::assertTrue($this->session()->requireRole(['user'], false));
+        ob_start();
+        self::assertFalse($this->session()->requireRole(['tenant_admin'], false));
+        self::assertSame('{"error":"Forbidden"}', ob_get_clean());
+        self::assertSame(403, http_response_code());
+    }
+
+    public function testRoleChecksAnswer401WhenNobodyIsSignedIn(): void
+    {
+        $_SERVER['HTTP_ACCEPT'] = 'text/html';
+        foreach (['requireRole', 'requireAppRole'] as $check) {
+            http_response_code(200);
+            ob_start();
+            self::assertFalse($this->session()->{$check}(['viewer'], false));
+            self::assertSame('{"error":"Unauthorized"}', ob_get_clean(), $check);
+            self::assertSame(401, http_response_code(), $check);
+        }
+        unset($_SERVER['HTTP_ACCEPT']);
+    }
+
+    public function testRequireRoleHasNoSuperAdminBypass(): void
+    {
+        $_COOKIE['solis_session'] = self::token(['roles' => ['super_admin']]);
+        self::assertTrue($this->session()->requireRole(['super_admin'], false));
+        ob_start();
+        self::assertFalse($this->session()->requireRole(['tenant_admin'], false));
+        self::assertSame('{"error":"Forbidden"}', ob_get_clean());
+        self::assertSame(403, http_response_code());
+    }
+
     // ── The open lane ────────────────────────────────────────────────────
 
     public function testNoTokenIsNobody(): void

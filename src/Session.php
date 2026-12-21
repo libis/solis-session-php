@@ -429,8 +429,8 @@ final class Session
     }
 
     /**
-     * Requires at least one of $roles on THIS service. Sends 401/login (no
-     * session) or 403 and stops, unless $exit is false. Unlike requireRole(),
+     * Requires at least one of $roles on THIS service. Sends 401 JSON (no
+     * session; the no-access answer when signed in elsewhere) or 403 and stops, unless $exit is false. Unlike requireRole(),
      * a super_admin gets no exception: an application's roles are its own.
      *
      * @param string[] $roles
@@ -438,7 +438,7 @@ final class Session
     public function requireAppRole(array $roles, bool $exit = true): bool
     {
         if ($this->authenticate() === null) {
-            $this->requireLogin(null, $exit);
+            $this->unauthorizedOrNoAccess($exit);
             return false;
         }
         if ($this->hasAppRole(...$roles)) {
@@ -446,6 +446,18 @@ final class Session
         }
         $this->finish(Response::json(403, ['error' => 'Forbidden']), $exit);
         return false;
+    }
+
+    /**
+     * Nobody signed in at a role check, as the Ruby require_role! and
+     * require_app_role!: the no-access answer when access_state says the
+     * person is signed in elsewhere, else 401 {"error":"Unauthorized"}.
+     */
+    private function unauthorizedOrNoAccess(bool $exit): void
+    {
+        $access = $this->access();
+        $this->finish($access !== null ? $this->accessResponse($access)
+            : Response::json(401, ['error' => 'Unauthorized']), $exit);
     }
 
     /**
@@ -462,29 +474,25 @@ final class Session
     }
 
     /**
-     * Requires the session to hold at least one of $roles (tenant roles);
-     * super_admin always passes. Sends 401 (no session) or 403 (insufficient)
-     * and stops, unless $exit is false.
+     * Requires the session to hold at least one of $roles (tenant roles).
+     * Sends 401 JSON (no session; the no-access answer when signed in
+     * elsewhere) or 403 (insufficient) and stops, unless $exit is false.
      */
     public function requireRole(array $roles, bool $exit = true): bool
     {
         $claims = $this->authenticate();
         if ($claims === null) {
-            $this->requireLogin(null, $exit);
+            $this->unauthorizedOrNoAccess($exit);
             return false;
         }
-        if ($claims->isSuperAdmin()) {
-            return true;
-        }
+        // No super_admin bypass, as in the Ruby require_role!: name the role.
         foreach ($roles as $role) {
             if ($claims->hasRole((string) $role)) {
                 return true;
             }
         }
-        http_response_code(403);
-        if ($exit) {
-            exit;
-        }
+        // The same answer as requireAppRole() and the Ruby require_role!.
+        $this->finish(Response::json(403, ['error' => 'Forbidden']), $exit);
         return false;
     }
 

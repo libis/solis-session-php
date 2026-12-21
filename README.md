@@ -46,7 +46,7 @@ if ($claims === null) {
     $session->requireLogin();
 }
 
-// Tenant-level gate (super_admin always passes):
+// Tenant-level gate (name every role that may pass, super_admin included):
 $session->requireRole(['tenant_admin']);
 
 // Per-application working-group authorization:
@@ -423,7 +423,7 @@ The shared `solis_session` names in `aud` only the applications the person may u
 Off by default, which keeps the behaviour above. With `'access_state' => true`, `Session` checks a token that fails the audience check as identity's session (signature, expiry, `typ: "session"`). When the session is valid, the person is signed in but has no access here:
 
 - `access()` says why: an array with `reason` (`not_a_member`, `no_role`, or `other_workspace`: a member whose session looks through another workspace), `message`, `tenant`, `application`, `email` and `request_access_url`. `hasNoAccess()` is the boolean.
-- `requireLogin()` and `requireRole()` answer 403 instead of a login redirect: JSON `{"error":"no_access","reason":…}` for XHR/JSON clients, else a page saying why, with links to **Request access** (with `access_request_url`), **Your applications** (identity's launcher) and **Sign in with another account**. Call `denyAccess()` to send that answer yourself, or render your own page from `access()`.
+- `requireLogin()`, `requireRole()` and `requireAppRole()` answer 403 instead of a login redirect or a 401: JSON `{"error":"no_access","reason":…}` for XHR/JSON clients, else a page saying why, with links to **Request access** (with `access_request_url`), **Your applications** (identity's launcher) and **Sign in with another account**. Call `denyAccess()` to send that answer yourself, or render your own page from `access()`.
 - For an authenticated request whose token holds no role here (a `token_exchange` project) `access()` says why, and nothing is blocked.
 
 No token, an unverifiable token, or another application's token have no access state.
