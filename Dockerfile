@@ -60,6 +60,7 @@ COPY phpunit.xml ./
 COPY bin/ ./bin/
 COPY src/ ./src/
 COPY tests/ ./tests/
+COPY examples/ ./examples/
 
 # Default command runs the suite; override to poke around, e.g.
 #   docker run --rm -it solis-session-php sh

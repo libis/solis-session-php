@@ -134,8 +134,7 @@ $client = Solis\Session\BearerClient::discover('https://data.example/kadoc/todo'
 $lists  = json_decode($client->get('https://data.example/kadoc/todo/todo_lists')['body'], true);
 ```
 
-From the shell, `bin/solis-token` prints the Bearer (key in `SOLIS_API_KEY` or `--key-file`, never
-on the command line):
+From the shell, `bin/solis-token` prints the Bearer (see [solis-token](#solis-token-an-api-key-in-a-bearer-token-out)):
 
 ```bash
 curl -H "Authorization: Bearer $(vendor/bin/solis-token --endpoint https://data.example/kadoc/todo)" https://data.example/kadoc/todo/todo_lists
@@ -554,6 +553,91 @@ The Grav plugin is a thin wrapper: on each request build a `Session`, map
 `app_roles['<app-slug>']` → Grav groups and `feePaid()` → a member group,
 record `tenant()` on the Grav account, and call `requireLogin()` for protected
 page trees. Page-tree ACLs then use the mapped Grav groups.
+
+## Examples
+
+Each runs with PHP's built-in server against a local solis-identity
+(`SOLIS_IDENTITY_URL`, default `http://127.0.0.1:9898`); `tests/ExamplesTest.php`
+runs both with tokens it signs itself.
+
+- [`examples/api`](examples/api/app.php) protects a JSON API with one `Session`
+  holding both lanes (`anonymous` and `bearer_only`): `/records` readable by
+  anyone (a token is optional, a bad one is a 401), `/items` and `/me` for
+  Bearer tokens only, with `viewer` / `editor` / `admin` app roles for reading,
+  writing and deleting. An API key is refused with the token route to trade it at.
+
+  ```bash
+  SOLIS_SERVICE_NAME=todo php -S 127.0.0.1:8083 examples/api/index.php
+  curl -H "$(bin/solis-token --endpoint http://127.0.0.1:8083/items --header)" http://127.0.0.1:8083/items
+  ```
+
+- [`examples/whoami`](examples/whoami/app.php) is solis-identity's *Who am I?*
+  page as an application: identity, roles, app roles, the token's expiry and
+  key, branding, every verified claim, the other application tokens in the
+  browser (decoded, not verified) and identity's navbar; `/whoami.json` gives
+  the claims. Run it on the same host as identity so its `solis_session`
+  cookie reaches the page:
+
+  ```bash
+  php -S 127.0.0.1:8084 examples/whoami/index.php
+  ```
+
+- `examples/policy` decides access **per record with a policy** in OPA,
+  not with roles in the code. Each record carries an ACL (its workspace and
+  its grants, e.g. `tenant:libis` may read, `sub:u-1` may edit). The app sends
+  the caller and the record to OPA and gets back allow or deny with a reason;
+  a refusal is `403 {"error":"Forbidden","reason","layers"}`.
+  - [`policy/solis/layers/application.rego`](examples/policy/policy/solis/layers/application.rego)
+    holds the rules: read, edit and delete by grant; workspace members create;
+    an admin of the application manages its own workspace's records; records
+    never leave their workspace unless anyone may read them.
+  - [`policy/solis/decision.rego`](examples/policy/policy/solis/decision.rego)
+    combines layers the way solis-identity's generated bundles do (deny
+    overrides, allows add up, a reason for every refusal), so the same app
+    works with an identity-managed policy.
+  - `compose.yaml` runs OPA beside the app on `127.0.0.1:8181`, reloading the
+    policy on every save; `docker compose run --rm test` runs the policy's own
+    tests (`tests/`).
+  - OPA down means refused: `policy_fail` is closed by default.
+
+  ```bash
+  docker compose -f examples/policy/compose.yaml up -d opa
+  SOLIS_SERVICE_NAME=todo php -S 127.0.0.1:8088 examples/policy/index.php
+  curl http://127.0.0.1:8088/records                         # what anyone may read
+  ```
+
+  `docker compose run --rm -e SOLIS_TEST_OPA_URL=http://host.docker.internal:8181 test`
+  runs `ExamplesTest::testPolicy` against that OPA (skipped without it).
+
+## solis-token: an API key in, a Bearer token out
+
+Bearer-only endpoints (`bearer_only`) never take an API key: a raw
+`Authorization: ApiKey …` gets a 401 that names identity's token route. A
+script or a `curl` call first trades its key there for a short-lived Bearer
+token for that one application, then sends `Authorization: Bearer <token>`.
+`solis-token` does that trade and prints the token.
+
+- **The key** comes from `SOLIS_API_KEY` or `--key-file <path>`, never from the
+  command line, where it would end up in the shell history and the process list.
+- **Where to trade it**, one of:
+  - `--endpoint <url>`: the endpoint you want to call. It is asked once with
+    no credential; its 401 names the token URL (`token_url`).
+  - `--token-url <url>`: the token URL itself
+    (`<identity>/<workspace>/<application>/auth/token`).
+  - `--identity <url> --tenant <workspace> --application <slug>`: the same, in parts.
+- **Output**: the token, or with `--header` the whole `Authorization: Bearer …`
+  line, ready for `curl -H`.
+- **Exit codes**: 0 printed a token, 1 identity gave none (wrong key, no
+  access), 2 a usage error.
+
+```bash
+export SOLIS_API_KEY=…          # or: --key-file ~/.config/solis/key
+curl -H "$(bin/solis-token --endpoint https://data.example.org/libis/todo/items --header)" \
+  https://data.example.org/libis/todo/items
+```
+
+The token lasts minutes. A long script asks again, or uses the library's
+BearerClient, which keeps the token and fetches a new one on a 401.
 
 ## Contract (mirrors the Ruby middleware)
 
