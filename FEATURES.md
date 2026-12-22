@@ -177,3 +177,17 @@ Checked against solis-session 1.1.2 on 2026-12-21.
 | CLI-01 | ✅ | `BearerClient::discover` | |
 | CLI-02 | ✅ | `BearerClient` | |
 | CLI-03 | ✅ | `TokenCommand`, `bin/solis-token` | |
+
+## EXM — Examples
+
+| ID | Status | Where | Note |
+|----|--------|-------|------|
+| EXM-01 | ✅ | `examples/api` | `php -S 127.0.0.1:8083`. `/me` falls back to the token's workspace, since `Session::tenant()` is only the configured one. Test: `ExamplesTest::testApiLanes` |
+| EXM-02 | ✅ | `examples/whoami` | `127.0.0.1:8084`; navbar rendered server-side. Test: `ExamplesTest::testWhoAmI` |
+| EXM-03 | ✅ | `examples/policy` | `127.0.0.1:8088`. Test: `ExamplesTest::testPolicy` (needs `SOLIS_TEST_OPA_URL`), `testPolicyFailsClosed` |
+| EXM-04 | ✗ | | No handoff test app |
+| EXM-05 | ✅ | README, *solis-token: an API key in, a Bearer token out* | |
+
+Not numbered: `examples/docker` (check page against a running identity, no
+Composer), `examples/wordpress` (single sign-on must-use plugin),
+`examples/igelu` (two applications against identity.igelu.org).
