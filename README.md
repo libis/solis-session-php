@@ -558,7 +558,7 @@ page trees. Page-tree ACLs then use the mapped Grav groups.
 
 Each runs with PHP's built-in server against a local solis-identity
 (`SOLIS_IDENTITY_URL`, default `http://127.0.0.1:9898`); `tests/ExamplesTest.php`
-runs both with tokens it signs itself.
+runs them with tokens it signs itself.
 
 - [`examples/api`](examples/api/app.php) protects a JSON API with one `Session`
   holding both lanes (`anonymous` and `bearer_only`): `/records` readable by
@@ -608,6 +608,15 @@ runs both with tokens it signs itself.
 
   `docker compose run --rm -e SOLIS_TEST_OPA_URL=http://host.docker.internal:8181 test`
   runs `ExamplesTest::testPolicy` against that OPA (skipped without it).
+
+- [`examples/handoff_test`](examples/handoff_test/README.md) tests identity's
+  one-time-code handoff: sign in at identity, come back with a `_code`, trade
+  it for this application's own token. Its README says what to set on identity.
+
+  ```bash
+  IDENTITY_BASE=http://127.0.0.1:9898 TENANT=mytenant SERVICE=myapp EXCHANGE_SECRET=… \
+    php -S localhost:9292 examples/handoff_test/index.php
+  ```
 
 ## solis-token: an API key in, a Bearer token out
 
