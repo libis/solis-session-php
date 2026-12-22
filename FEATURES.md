@@ -185,7 +185,7 @@ Checked against solis-session 1.1.2 on 2026-12-21.
 | EXM-01 | ✅ | `examples/api` | `php -S 127.0.0.1:8083`. `/me` falls back to the token's workspace, since `Session::tenant()` is only the configured one. Test: `ExamplesTest::testApiLanes` |
 | EXM-02 | ✅ | `examples/whoami` | `127.0.0.1:8084`; navbar rendered server-side. Test: `ExamplesTest::testWhoAmI` |
 | EXM-03 | ✅ | `examples/policy` | `127.0.0.1:8088`. Test: `ExamplesTest::testPolicy` (needs `SOLIS_TEST_OPA_URL`), `testPolicyFailsClosed` |
-| EXM-04 | ✗ | | No handoff test app |
+| EXM-04 | ✅ | `examples/handoff_test` | `localhost:9292`. Same routes and environment variables as the gem's; `/token` needs no sign-in. Test: `ExamplesTest::testHandoffBrowser`, `testHandoffBearer` |
 | EXM-05 | ✅ | README, *solis-token: an API key in, a Bearer token out* | |
 
 Not numbered: `examples/docker` (check page against a running identity, no

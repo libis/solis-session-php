@@ -7,10 +7,12 @@ namespace Solis\Session\Tests;
 use PHPUnit\Framework\TestCase;
 use Solis\Session\Response;
 use Solis\Session\Session;
+use Solis\Session\TokenExchange;
 
 require_once __DIR__ . '/../examples/api/app.php';
 require_once __DIR__ . '/../examples/whoami/app.php';
 require_once __DIR__ . '/../examples/policy/app.php';
+require_once __DIR__ . '/../examples/handoff_test/app.php';
 
 /** examples/api, examples/whoami and examples/policy, with tokens signed here. */
 final class ExamplesTest extends TestCase
@@ -188,5 +190,61 @@ final class ExamplesTest extends TestCase
         $out = $this->records('GET', '/records/1', 'http://127.0.0.1:9');
         self::assertSame(403, $out->status);
         self::assertSame(['unavailable'], json_decode($out->body, true)['layers']);
+    }
+
+    /** The app against an identity that takes the code "good" with the secret "s3cret", and the API key "key1". */
+    private function handoff(string $path, array $headers = [], array $cookies = []): Response
+    {
+        $this->request($path, $headers + ['HTTPS' => '']);
+        $_COOKIE = $cookies;
+        $answer = static fn (string $sub): array => [200, (string) json_encode(['expires_in' => 600,
+            'access_token' => self::mint('id', ['sub' => $sub, 'aud' => ['myapp'], 'tenant' => 'libis', 'exp' => 4102444800,
+                'app_roles' => ['myapp' => ['editor']]])]), []];
+        $session = \Solis\Examples\HandoffTest\session('http://identity.test/_', 'libis', 'myapp', 's3cret', [
+            'jwks' => self::jwks('id'),
+            'http' => static fn (string $method, string $url, array $sent): array =>
+                $method === 'POST' && $url === 'http://identity.test/_/libis/myapp/auth/exchange'
+                    && in_array('Authorization: Code good', $sent, true) && in_array('X-Client-Secret: s3cret', $sent, true)
+                    ? $answer('jane') : [401, '{"error":"invalid_code"}', []],
+            'exchange' => new TokenExchange(['transport' => static fn (string $url, array $sent): array =>
+                $url === 'http://identity.test/_/libis/myapp/auth/token' && in_array('Authorization: ApiKey key1', $sent, true)
+                    ? $answer('machine') : [401, '{}']]),
+        ]);
+        $out = \Solis\Examples\HandoffTest\handle($session);
+        self::assertNotNull($out);
+        return $out;
+    }
+
+    public function testHandoffBrowser(): void
+    {
+        $out = $this->handoff('/');
+        self::assertSame(302, $out->status);
+        self::assertSame('http://identity.test/_/libis/myapp/login?return_to=http%3A%2F%2Fapp.test%2F', $out->header('Location'));
+
+        $out = $this->handoff('/?a=1&_code=good&_counter=1');
+        self::assertSame(302, $out->status);
+        self::assertSame('http://app.test/?a=1', $out->header('Location'), 'the clean URL');
+        self::assertSame(1, preg_match('/\Amyapp_session=([^;]+);/', (string) $out->header('Set-Cookie'), $m));
+
+        $home = json_decode($this->handoff('/', [], ['myapp_session' => $m[1]])->body, true);
+        self::assertSame(['jane', 'libis', '2100-01-01T00:00:00Z'], [$home['sub'], $home['tenant'], $home['exp']]);
+        self::assertSame(404, $this->handoff('/nothing', [], ['myapp_session' => $m[1]])->status);
+
+        $out = $this->handoff('/?_code=used&_counter=1');
+        self::assertSame(302, $out->status, 'a refused code goes back to sign in');
+        self::assertNull($out->header('Set-Cookie'));
+        self::assertSame(508, $this->handoff('/?_code=used&_counter=5')->status, 'but not for ever');
+    }
+
+    public function testHandoffBearer(): void
+    {
+        self::assertSame(200, $this->handoff('/health')->status);
+        self::assertSame(401, $this->handoff('/me', ['HTTP_ACCEPT' => 'application/json'])->status);
+        self::assertSame(400, $this->handoff('/token')->status, 'no key');
+        self::assertSame(502, $this->handoff('/token', ['HTTP_X_API_KEY' => 'nope'])->status, 'a refused key');
+
+        $token = json_decode($this->handoff('/token', ['HTTP_X_API_KEY' => 'key1'])->body, true)['access_token'];
+        $me    = $this->handoff('/me', ['HTTP_AUTHORIZATION' => 'Bearer ' . $token]);
+        self::assertSame('machine', json_decode($me->body, true)['sub']);
     }
 }
