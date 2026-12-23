@@ -12,6 +12,16 @@ namespace Solis\Session;
  */
 final class Url
 {
+    /**
+     * Whether a path means what it says: no `.` or `..` segment and no
+     * backslash, written out or percent-encoded. A path that is open because of
+     * how it starts must be plain as well: `/css/../admin` is `/admin`.
+     */
+    public static function isPlainPath(string $path): bool
+    {
+        return preg_match('#(\\A|/|%2f)(\\.|%2e){1,2}(/|%2f|\\z)|\\\\|%5c#i', $path) === 0;
+    }
+
     /** The last value of query parameter $name, or null. */
     public static function param(string $url, string $name): ?string
     {

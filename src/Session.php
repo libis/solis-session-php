@@ -533,7 +533,7 @@ final class Session
     {
         $path = $this->path();
         foreach ($this->skipPaths as $prefix) {
-            if (str_starts_with($path, $prefix)) {
+            if (str_starts_with($path, $prefix) && Url::isPlainPath($path)) {
                 return null;
             }
         }
