@@ -93,6 +93,7 @@ final class Session
 
     private ?LobbyGate $lobby;
     private SmallCache $cache;
+    private ?WithdrawnSessions $withdrawn = null;
     private string $opaUrl;
     private string $policyFail;
     private int $policyTimeoutMs;
@@ -104,7 +105,7 @@ final class Session
     /**
      * @param array{
      *   mountpoint?:string, service_name?:string, tenant?:string, jwks_ttl?:int,
-     *   cache_dir?:string, leeway?:int, fetcher?:callable, jwks?:Jwks,
+     *   cache_dir?:string, leeway?:int, fetcher?:callable, jwks?:Jwks, withdrawn?:WithdrawnSessions,
      *   token_exchange?:bool, token_url?:string, exchange?:TokenExchange,
      *   access_state?:bool, access_request_url?:string, logout_url?:string,
      *   lobby?:array<string,mixed>, anonymous?:bool, bearer_only?:bool,
@@ -268,6 +269,11 @@ final class Session
         $this->policyTimeoutMs = (int) ($options['policy_timeout_ms'] ?? PolicyClient::DEFAULT_TIMEOUT_MS);
         $this->http            = $options['http'] ?? Http::request(...);
         $this->cache           = new SmallCache($cacheDir);
+        if (($options['withdrawn'] ?? null) instanceof WithdrawnSessions) {
+            $this->withdrawn = $options['withdrawn'];
+        } elseif (!isset($options['jwks'])) {
+            $this->withdrawn = WithdrawnSessions::beside($this->jwksUrl(), $this->cache, $this->fetcher);
+        }
         $this->lobby           = LobbyGate::build($options['lobby'] ?? null, $this->serviceName, $cacheDir);
     }
 
@@ -984,7 +990,11 @@ final class Session
             // With service_name set, the token must name this service in `aud`,
             // exactly as the Ruby middleware requires — otherwise a token issued
             // for any other application would be accepted here.
-            return Jwt::verify($token, $this->jwks, $this->leeway, null, $audience);
+            $claims = Jwt::verify($token, $this->jwks, $this->leeway, null, $audience);
+            if ($this->withdrawn?->withdrawn($claims)) {
+                throw new Exception('This session has ended');
+            }
+            return $claims;
         } catch (Exception $e) {
             // Keys out of reach is an outage, not a bad token: always logged.
             if ($this->debug || $e instanceof JwksUnavailableException) {

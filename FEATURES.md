@@ -25,6 +25,7 @@ Checked against solis-session 1.1.2 on 2026-12-21.
 | TOK-06 | ✅ | `Session::verify` | `JwksUnavailableException` always logged |
 | TOK-07 | ≈ | `Session::verify` | `debug` option or `SOLIS_SESSION_DEBUG` logs the rejection message |
 | TOK-08 | ⚠ | `Session::logUnauthenticated` | Only aud / iss / exp of the unverified token are logged, never the token |
+| TOK-09 | ✅ | `WithdrawnSessions` | Without `cache_dir` the list is read on every PHP-FPM request |
 
 ## REQ — Per-request authentication
 
