@@ -357,13 +357,12 @@ final class PolicyClientTest extends TestCase
         self::assertSame(['anyone', 'app:k7m2qx4-p8f2'], $this->lastInput()['user']['principals']);
     }
 
-    // A tenant_admin of another workspace is none in this one.
-    public function testWorkspaceRolesCountOnlyInTheTokensOwnWorkspace(): void
+    // A tenant_admin or an editor of another workspace is none in this one.
+    public function testRolesCountOnlyInTheTokensOwnWorkspace(): void
     {
         $this->client($this->transport(), ['tenant' => 'abv'])->authorize($this->claims(), 'read');
-        $roles = $this->lastInput()['user']['roles'];
-        self::assertNotContains('tenant_admin', $roles);
-        self::assertContains('editor', $roles, 'this service\'s application roles still count');
+        self::assertSame([], $this->lastInput()['user']['roles']);
+        self::assertSame([], $this->lastInput()['user']['roles_by_application']);
 
         $this->client($this->transport(), ['tenant' => 'kadoc'])->authorize($this->claims(), 'read');
         self::assertContains('tenant_admin', $this->lastInput()['user']['roles']);

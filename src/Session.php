@@ -302,7 +302,26 @@ final class Session
         if ($payload === null && $this->debug) {
             $this->logUnauthenticated($token);
         }
-        return $this->claims = $payload === null ? null : new Claims($payload);
+        return $this->claims = $payload === null ? null : new Claims($this->withRolesHere($payload));
+    }
+
+    /**
+     * A token's roles are those of its own workspace. On a service of another
+     * one (option `tenant`) only super_admin, which is held everywhere, is
+     * kept; a token that names no workspace is none of this one either. The
+     * caller stays signed in, without a role.
+     *
+     * @param array<string,mixed> $payload
+     * @return array<string,mixed>
+     */
+    private function withRolesHere(array $payload): array
+    {
+        if ($this->tenant === null || (string) ($payload['tenant'] ?? '') === $this->tenant) {
+            return $payload;
+        }
+        $payload['roles']     = array_values(array_intersect((array) ($payload['roles'] ?? []), ['super_admin']));
+        $payload['app_roles'] = [];
+        return $payload;
     }
 
     /**

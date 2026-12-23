@@ -39,6 +39,7 @@ Checked against solis-session 1.1.2 on 2026-12-21.
 | REQ-07 | ✅ | `Session::loginRedirect` | Service name HTML-escaped |
 | REQ-08 | ✅ | `Session::navbarUrl` | |
 | REQ-09 | ✅ | `Session::tokenUrl` | |
+| REQ-10 | ≈ | `Session::withRolesHere` | The claims object itself holds no roles of another workspace: applications read them from it |
 | REQ-10 | ≈ | `new Session($identityBase, ['mountpoint'])` | Takes the identity base and derives the JWKS URL, the other way round |
 | REQ-11 | ⚠ | `Session::logUnauthenticated` | One line, no headers, no raw token (see TOK-08) |
 
