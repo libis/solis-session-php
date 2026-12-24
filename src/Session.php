@@ -93,6 +93,7 @@ final class Session
 
     private ?LobbyGate $lobby;
     private SmallCache $cache;
+    private ?WithdrawnSessions $withdrawn = null;
     private string $opaUrl;
     private string $policyFail;
     private int $policyTimeoutMs;
@@ -104,7 +105,7 @@ final class Session
     /**
      * @param array{
      *   mountpoint?:string, service_name?:string, tenant?:string, jwks_ttl?:int,
-     *   cache_dir?:string, leeway?:int, fetcher?:callable, jwks?:Jwks,
+     *   cache_dir?:string, leeway?:int, fetcher?:callable, jwks?:Jwks, withdrawn?:WithdrawnSessions,
      *   token_exchange?:bool, token_url?:string, exchange?:TokenExchange,
      *   access_state?:bool, access_request_url?:string, logout_url?:string,
      *   lobby?:array<string,mixed>, anonymous?:bool, bearer_only?:bool,
@@ -268,6 +269,11 @@ final class Session
         $this->policyTimeoutMs = (int) ($options['policy_timeout_ms'] ?? PolicyClient::DEFAULT_TIMEOUT_MS);
         $this->http            = $options['http'] ?? Http::request(...);
         $this->cache           = new SmallCache($cacheDir);
+        if (($options['withdrawn'] ?? null) instanceof WithdrawnSessions) {
+            $this->withdrawn = $options['withdrawn'];
+        } elseif (!isset($options['jwks'])) {
+            $this->withdrawn = WithdrawnSessions::beside($this->jwksUrl(), $this->cache, $this->fetcher);
+        }
         $this->lobby           = LobbyGate::build($options['lobby'] ?? null, $this->serviceName, $cacheDir);
     }
 
@@ -302,7 +308,26 @@ final class Session
         if ($payload === null && $this->debug) {
             $this->logUnauthenticated($token);
         }
-        return $this->claims = $payload === null ? null : new Claims($payload);
+        return $this->claims = $payload === null ? null : new Claims($this->withRolesHere($payload));
+    }
+
+    /**
+     * A token's roles are those of its own workspace. On a service of another
+     * one (option `tenant`) only super_admin, which is held everywhere, is
+     * kept; a token that names no workspace is none of this one either. The
+     * caller stays signed in, without a role.
+     *
+     * @param array<string,mixed> $payload
+     * @return array<string,mixed>
+     */
+    private function withRolesHere(array $payload): array
+    {
+        if ($this->tenant === null || (string) ($payload['tenant'] ?? '') === $this->tenant) {
+            return $payload;
+        }
+        $payload['roles']     = array_values(array_intersect((array) ($payload['roles'] ?? []), ['super_admin']));
+        $payload['app_roles'] = [];
+        return $payload;
     }
 
     /**
@@ -508,7 +533,7 @@ final class Session
     {
         $path = $this->path();
         foreach ($this->skipPaths as $prefix) {
-            if (str_starts_with($path, $prefix)) {
+            if (str_starts_with($path, $prefix) && Url::isPlainPath($path)) {
                 return null;
             }
         }
@@ -965,7 +990,11 @@ final class Session
             // With service_name set, the token must name this service in `aud`,
             // exactly as the Ruby middleware requires — otherwise a token issued
             // for any other application would be accepted here.
-            return Jwt::verify($token, $this->jwks, $this->leeway, null, $audience);
+            $claims = Jwt::verify($token, $this->jwks, $this->leeway, null, $audience);
+            if ($this->withdrawn?->withdrawn($claims)) {
+                throw new Exception('This session has ended');
+            }
+            return $claims;
         } catch (Exception $e) {
             // Keys out of reach is an outage, not a bad token: always logged.
             if ($this->debug || $e instanceof JwksUnavailableException) {

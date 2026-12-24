@@ -176,7 +176,7 @@ final class PolicyClient
                 // generator reads input.user.roles_by_application, so under the old
                 // name a rule reaching into another application silently never
                 // fired — which for a deny rule is fail-open.
-                'roles_by_application' => $all['app_roles'] ?? [],
+                'roles_by_application' => $this->elsewhere($claims) ? [] : ($all['app_roles'] ?? []),
                 'groups'        => array_values(array_map('strval', (array) ($all['groups'] ?? []))),
                 'entitlements'  => array_values((array) ($all['entitlements'] ?? [])),
                 'scopes'        => array_values((array) ($all['scopes'] ?? [])),
@@ -284,19 +284,24 @@ final class PolicyClient
     }
 
     /**
-     * Workspace roles count only in the token's own workspace: on a service
-     * bound to another one (a caller from another workspace, a service token)
-     * a tenant_admin of elsewhere is no tenant_admin here.
+     * Roles count only in the token's own workspace: on a service bound to
+     * another one (a caller from another workspace, a service token) a
+     * tenant_admin or an editor of elsewhere is none here.
      *
      * @return array<int,string>
      */
     private function effectiveRoles(Claims $claims, string $service): array
     {
-        $mine  = $service === '' ? [] : $claims->appRoles($service);
-        $token = $claims->tenant();
-        $here  = $this->tenant ?? $token;
-        $workspaceRoles = ($token === '' || $here === '' || $token === $here) ? $claims->roles() : [];
-        return array_values(array_unique(array_merge($workspaceRoles, $mine)));
+        if ($this->elsewhere($claims)) {
+            return [];
+        }
+        $mine = $service === '' ? [] : $claims->appRoles($service);
+        return array_values(array_unique(array_merge($claims->roles(), $mine)));
+    }
+
+    private function elsewhere(Claims $claims): bool
+    {
+        return $claims->tenant() !== '' && ($this->tenant ?? '') !== '' && $claims->tenant() !== $this->tenant;
     }
 
     /** @param array<string,mixed> $input */

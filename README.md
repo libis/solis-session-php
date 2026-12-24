@@ -702,6 +702,11 @@ No PHP on hand? The suite runs in a container with nothing else installed:
 docker build -t solis-session-php . && docker run --rm solis-session-php
 ```
 
+**Sessions that end early.** Someone who signs out, or whose account is disabled or gets a new password,
+still holds tokens that have not expired. solis-identity lists those sessions next to its keys
+(`/.well-known/withdrawn-sessions.json`); the library reads the list every 30 seconds and refuses their
+tokens. It needs no setting, but set `cache_dir`: without it every request reads the list. When the list cannot be read, the last one stays in use, with a warning.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

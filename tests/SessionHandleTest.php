@@ -71,6 +71,16 @@ final class SessionHandleTest extends TestCase
         self::assertNull($this->session(['skip_paths' => ['/_health']])->handle());
     }
 
+    public function testAnOpenPathThatLeadsElsewhereIsNotOpen(): void
+    {
+        foreach (['/css/../admin', '/css/%2e%2e/admin', '/css/..%2fadmin', '/css/..%5cadmin', '/css/..'] as $path) {
+            $this->request($path);
+            self::assertSame(302, $this->session(['skip_paths' => ['/css/']])->handle()?->status, $path);
+        }
+        $this->request('/css/a..b/.x');
+        self::assertNull($this->session(['skip_paths' => ['/css/']])->handle());
+    }
+
     public function testACookieNameOfItsOwn(): void
     {
         $_COOKIE['shop_session'] = self::token();

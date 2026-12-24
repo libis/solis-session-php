@@ -72,6 +72,39 @@ final class AudienceTest extends TestCase
         return new Session('https://identity.example.com', $options);
     }
 
+    // ── The workspace (security review 2026-12-22, H2) ───────────────────
+
+    // An audience names an application, not a workspace: a token of another
+    // workspace is a valid one, and its roles are not those of this service.
+    public function testRolesOfAnotherWorkspaceDoNotCount(): void
+    {
+        $held    = ['aud' => ['dam'], 'roles' => ['tenant_admin'], 'app_roles' => ['dam' => ['admin']]];
+        $claimsIn = fn (array $claims, ?string $tenant) => (function () use ($claims, $tenant) {
+            $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . self::mint($claims);
+            $s = new Session('https://identity.example.com', ['jwks' => $this->jwks(), 'service_name' => 'dam', 'tenant' => $tenant]);
+            return [$s->authenticate(), $s];
+        })();
+
+        [$claims, $session] = $claimsIn($held, 'kadoc');
+        self::assertNotNull($claims, 'still signed in');
+        self::assertSame([], $claims->roles());
+        self::assertFalse($claims->hasAppRole('dam', 'admin'));
+        self::assertFalse($session->hasAppRole('admin'));
+
+        [$claims] = $claimsIn(['roles' => ['super_admin', 'tenant_admin']] + $held, 'kadoc');
+        self::assertSame(['super_admin'], $claims->roles());
+        self::assertFalse($claims->hasAppRole('dam', 'admin'));
+
+        [$claims] = $claimsIn(['tenant' => null] + $held, 'kadoc');
+        self::assertSame([], $claims->roles(), 'a token that names no workspace');
+
+        foreach (['acme', null, ''] as $tenant) {
+            [$claims, $session] = $claimsIn($held, $tenant);
+            self::assertSame(['tenant_admin'], $claims->roles());
+            self::assertTrue($session->hasAppRole('admin'));
+        }
+    }
+
     // ── Jwt::verify ──────────────────────────────────────────────────────
 
     public function testVerifyAcceptsAMatchingAudience(): void

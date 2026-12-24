@@ -31,6 +31,8 @@ FROM php:${PHP_VERSION}-cli-alpine AS base
 WORKDIR /app
 RUN php -r 'exit(extension_loaded("openssl") && extension_loaded("json") ? 0 : 1);' \
     || (echo "required extensions missing" && exit 1)
+# Neither target needs root.
+RUN addgroup -S solis && adduser -S -G solis solis && chown solis:solis /app
 
 # ── demo ─────────────────────────────────────────────────────────────────
 FROM base AS demo
@@ -41,6 +43,7 @@ ENV SOLIS_IDENTITY_BASE=http://localhost:4567 \
     SOLIS_TENANT=system \
     SOLIS_APP=""
 EXPOSE 8080
+USER solis
 CMD ["php", "-S", "0.0.0.0:8080", "-t", "public"]
 
 # ── test ─────────────────────────────────────────────────────────────────
@@ -53,14 +56,15 @@ COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 # change. No composer.lock: this is a library, so the lock file is not
 # committed and the image resolves phpunit fresh — which is also what a
 # consumer's own `composer install` will do.
-COPY composer.json ./
+USER solis
+COPY --chown=solis:solis composer.json ./
 RUN composer install --no-interaction --no-progress --no-scripts
 
-COPY phpunit.xml ./
-COPY bin/ ./bin/
-COPY src/ ./src/
-COPY tests/ ./tests/
-COPY examples/ ./examples/
+COPY --chown=solis:solis phpunit.xml ./
+COPY --chown=solis:solis bin/ ./bin/
+COPY --chown=solis:solis src/ ./src/
+COPY --chown=solis:solis tests/ ./tests/
+COPY --chown=solis:solis examples/ ./examples/
 
 # Default command runs the suite; override to poke around, e.g.
 #   docker run --rm -it solis-session-php sh
